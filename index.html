@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Neon Harvest — catch the fruit, dodge the bombs</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; background: #0b0714; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center;
+         font-family: "Segoe UI", system-ui, sans-serif; }
+  #wrap { position: relative; width: 100vw; height: 100vh; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: none; }
+  #hint { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%);
+          color: rgba(255,255,255,.55); font-size: 14px; letter-spacing: .12em;
+          text-transform: uppercase; pointer-events: none; white-space: nowrap; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game"></canvas>
+  <div id="hint">&#8592; &#8594; move &nbsp;&middot;&nbsp; catch fruit &nbsp;&middot;&nbsp; dodge bombs</div>
+</div>
+<script>
+(() => {
+  'use strict';
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const W = 960, H = 540;
+
+  // --- state ---------------------------------------------------------------
+  const game = {
+    mode: 'menu',          // 'menu' | 'playing' | 'over'
+    score: 0, lives: 3, level: 1, combo: 0, bestCombo: 0,
+    time: 0, spawnIn: 0, shake: 0, flash: 0,
+  };
+  const basket = { x: W / 2, w: 120, h: 26, y: H - 56, speed: 520 };
+  const keys = { left: false, right: false };
+  const items = [];      // falling fruit / bombs
+  const parts = [];      // sparkle particles
+  const stars = [];      // background stars
+  const FRUITS = [
+    { name: 'apple',  color: '#ff4d6d', leaf: '#3ddc84', r: 17, pts: 10 },
+    { name: 'orange', color: '#ff9f1c', leaf: '#3ddc84', r: 16, pts: 10 },
+    { name: 'berry',  color: '#b5179e', leaf: '#7bd88a', r: 13, pts: 15 },
+    { name: 'lime',   color: '#80ed99', leaf: '#2a9d8f', r: 14, pts: 15 },
+    { name: 'gold',   color: '#ffd60a', leaf: '#ffb703', r: 15, pts: 50 },
+  ];
+  for (let i = 0; i < 90; i++) {
+    stars.push({ x: Math.random() * W, y: Math.random() * H,
+                 r: Math.random() * 1.6 + 0.4, tw: Math.random() * Math.PI * 2 });
+  }
+
+  // --- helpers -------------------------------------------------------------
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const rand = (lo, hi) => lo + Math.random() * (hi - lo);
+  const pickFruit = () => {
+    if (Math.random() < 0.07) return FRUITS[4];            // rare golden fruit
+    return FRUITS[Math.floor(Math.random() * 4)];
+  };
+  function spawn() {
+    const bomb = Math.random() < 0.16 + game.level * 0.012;
+    const f = pickFruit();
+    items.push({
+      x: rand(30, W - 30), y: -30,
+      vy: rand(150, 210) + game.level * 22,
+      vx: rand(-30, 30),
+      kind: bomb ? 'bomb' : 'fruit',
+      fruit: bomb ? null : f,
+      r: bomb ? 18 : f.r,
+      rot: rand(0, Math.PI * 2), vr: rand(-1.6, 1.6),
+      wob: rand(0, Math.PI * 2),
+    });
+  }
+  function burst(x, y, color, n) {
+    for (let i = 0; i < n; i++) {
+      const a = rand(0, Math.PI * 2), s = rand(60, 260);
+      parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - 60,
+                   life: rand(0.35, 0.8), max: 0.8, color, r: rand(2, 5) });
+    }
+  }
+  function startGame() {
+    game.mode = 'playing'; game.score = 0; game.lives = 3; game.level = 1;
+    game.combo = 0; game.bestCombo = 0; game.time = 0; game.spawnIn = 0.4;
+    items.length = 0; parts.length = 0; basket.x = W / 2;
+  }
+
+  // --- input ---------------------------------------------------------------
+  function moveTo(clientX) {
+    const rect = canvas.getBoundingClientRect();
+    basket.x = clamp((clientX - rect.left) / rect.width * W, basket.w / 2, W - basket.w / 2);
+  }
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowLeft' || e.key === 'a') keys.left = true;
+    if (e.key === 'ArrowRight' || e.key === 'd') keys.right = true;
+    if (e.key === ' ' || e.key === 'Enter') {
+      e.preventDefault();
+      if (game.mode !== 'playing') startGame();
+    }
+  });
+  window.addEventListener('keyup', (e) => {
+    if (e.key === 'ArrowLeft' || e.key === 'a') keys.left = false;
+    if (e.key === 'ArrowRight' || e.key === 'd') keys.right = false;
+  });
+  canvas.addEventListener('mousemove', (e) => { if (game.mode === 'playing') moveTo(e.clientX); });
+  canvas.addEventListener('mousedown', (e) => {
+    if (game.mode !== 'playing') startGame(); else moveTo(e.clientX);
+  });
+  canvas.addEventListener('touchmove', (e) => {
+    e.preventDefault(); if (game.mode === 'playing') moveTo(e.touches[0].clientX);
+  }, { passive: false });
+  canvas.addEventListener('touchstart', (e) => {
+    e.preventDefault();
+    if (game.mode !== 'playing') startGame(); else moveTo(e.touches[0].clientX);
+  }, { passive: false });
+
+  // --- update --------------------------------------------------------------
+  function update(dt) {
+    game.time += dt;
+    if (game.shake > 0) game.shake = Math.max(0, game.shake - dt * 3);
+    if (game.flash > 0) game.flash = Math.max(0, game.flash - dt * 2.2);
+    for (const s of stars) s.tw += dt * 2;
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const p = parts[i];
+      p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 420 * dt; p.life -= dt;
+      if (p.life <= 0) parts.splice(i, 1);
+    }
+    if (game.mode !== 'playing') return;
+
+    const dir = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+    basket.x = clamp(basket.x + dir * basket.speed * dt, basket.w / 2, W - basket.w / 2);
+
+    game.spawnIn -= dt;
+    if (game.spawnIn <= 0) {
+      spawn();
+      game.spawnIn = clamp(0.85 - game.level * 0.05, 0.34, 0.85) * rand(0.7, 1.15);
+    }
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i];
+      it.y += it.vy * dt;
+      it.x += it.vx * dt + Math.sin(game.time * 2 + it.wob) * 14 * dt;
+      it.rot += it.vr * dt;
+      if (it.x < it.r) { it.x = it.r; it.vx = Math.abs(it.vx); }
+      if (it.x > W - it.r) { it.x = W - it.r; it.vx = -Math.abs(it.vx); }
+      // caught in the basket?
+      if (it.y + it.r >= basket.y && it.y - it.r <= basket.y + basket.h &&
+          Math.abs(it.x - basket.x) <= basket.w / 2 + it.r * 0.5) {
+        if (it.kind === 'bomb') {
+          game.lives -= 1; game.combo = 0; game.shake = 1; game.flash = 1;
+          burst(it.x, it.y, '#ff3b30', 26);
+          if (game.lives <= 0) game.mode = 'over';
+        } else {
+          game.combo += 1;
+          game.bestCombo = Math.max(game.bestCombo, game.combo);
+          const mult = 1 + Math.floor(game.combo / 5);
+          game.score += it.fruit.pts * mult;
+          game.level = Math.floor(game.score / 150) + 1;
+          burst(it.x, it.y, it.fruit.color, it.fruit.name === 'gold' ? 30 : 14);
+        }
+        items.splice(i, 1);
+        continue;
+      }
+      // hit the ground
+      if (it.y - it.r > H) {
+        if (it.kind === 'fruit') game.combo = 0;
+        items.splice(i, 1);
+      }
+    }
+  }
+
+  // --- drawing -------------------------------------------------------------
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+  function drawFruit(it) {
+    ctx.save();
+    ctx.translate(it.x, it.y);
+    ctx.rotate(it.rot * 0.25);
+    const f = it.fruit;
+    ctx.shadowColor = f.color; ctx.shadowBlur = 18;
+    ctx.fillStyle = f.color;
+    ctx.beginPath(); ctx.arc(0, 0, f.r, 0, Math.PI * 2); ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = 'rgba(255,255,255,.35)';
+    ctx.beginPath(); ctx.arc(-f.r * 0.35, -f.r * 0.35, f.r * 0.28, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#8d5a2b'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(0, -f.r); ctx.lineTo(2, -f.r - 8); ctx.stroke();
+    ctx.fillStyle = f.leaf;
+    ctx.beginPath(); ctx.ellipse(8, -f.r - 4, 8, 4, -0.5, 0, Math.PI * 2); ctx.fill();
+    if (f.name === 'gold') {
+      ctx.fillStyle = '#fff3b0'; ctx.font = 'bold 15px sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('★', 0, 1);
+    }
+    ctx.restore();
+  }
+  function drawBomb(it) {
+    ctx.save();
+    ctx.translate(it.x, it.y);
+    ctx.rotate(it.rot * 0.4);
+    ctx.shadowColor = '#ff3b30'; ctx.shadowBlur = 16;
+    ctx.fillStyle = '#23232e';
+    ctx.beginPath(); ctx.arc(0, 0, it.r, 0, Math.PI * 2); ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#3a3a48';
+    ctx.beginPath(); ctx.arc(-5, -6, 6, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#c9a227'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(0, -it.r + 2); ctx.quadraticCurveTo(8, -it.r - 10, 14, -it.r - 8); ctx.stroke();
+    const flick = 3 + Math.sin(game.time * 22) * 2;
+    ctx.fillStyle = '#ffd60a';
+    ctx.beginPath(); ctx.arc(14, -it.r - 8, flick, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+  function drawBasket() {
+    ctx.save();
+    ctx.translate(basket.x, basket.y);
+    ctx.shadowColor = '#4cc9f0'; ctx.shadowBlur = 22;
+    const grad = ctx.createLinearGradient(0, 0, 0, basket.h);
+    grad.addColorStop(0, '#4361ee'); grad.addColorStop(1, '#3a0ca3');
+    ctx.fillStyle = grad;
+    roundRect(-basket.w / 2, 0, basket.w, basket.h, 10); ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = 'rgba(255,255,255,.25)';
+    roundRect(-basket.w / 2 + 6, 3, basket.w - 12, 7, 4); ctx.fill();
+    ctx.fillStyle = '#4cc9f0';
+    ctx.fillRect(-basket.w / 2 + 12, 8, 10, basket.h - 12);
+    ctx.fillRect(-4, 8, 8, basket.h - 12);
+    ctx.fillRect(basket.w / 2 - 22, 8, 10, basket.h - 12);
+    ctx.restore();
+  }
+  function drawHud() {
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 30px "Segoe UI", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('SCORE ' + game.score, 22, 44);
+    ctx.font = 'bold 20px "Segoe UI", sans-serif';
+    ctx.fillStyle = '#ffd60a';
+    ctx.fillText('LEVEL ' + game.level, 22, 74);
+    if (game.combo >= 2) {
+      ctx.fillStyle = '#ff9f1c';
+      ctx.fillText('COMBO x' + (1 + Math.floor(game.combo / 5)) + '  (' + game.combo + ')', 22, 102);
+    }
+    ctx.textAlign = 'right';
+    let hearts = '';
+    for (let i = 0; i < 3; i++) hearts += i < game.lives ? '♥ ' : '♡ ';
+    ctx.fillStyle = '#ff4d6d';
+    ctx.font = 'bold 30px "Segoe UI", sans-serif';
+    ctx.fillText(hearts, W - 22, 44);
+  }
+  function drawCenter(lines, accent) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(11,7,20,.72)';
+    roundRect(W / 2 - 330, H / 2 - 130, 660, 260, 20); ctx.fill();
+    ctx.strokeStyle = accent; ctx.lineWidth = 2;
+    roundRect(W / 2 - 330, H / 2 - 130, 660, 260, 20); ctx.stroke();
+    ctx.textAlign = 'center';
+    lines.forEach((ln, i) => {
+      ctx.fillStyle = ln.color;
+      ctx.font = ln.font;
+      ctx.fillText(ln.text, W / 2, H / 2 - 62 + i * 52);
+    });
+    ctx.restore();
+  }
+  function draw() {
+    canvas.width = W; canvas.height = H;   // keep internal resolution fixed
+    ctx.save();
+    if (game.shake > 0) {
+      ctx.translate(rand(-1, 1) * game.shake * 7, rand(-1, 1) * game.shake * 7);
+    }
+    const bg = ctx.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, '#160b2e'); bg.addColorStop(0.6, '#0b0714'); bg.addColorStop(1, '#1a0b2e');
+    ctx.fillStyle = bg; ctx.fillRect(-10, -10, W + 20, H + 20);
+    for (const s of stars) {
+      ctx.globalAlpha = 0.35 + 0.35 * Math.sin(s.tw);
+      ctx.fillStyle = '#cdd7ff';
+      ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    // ground glow
+    const gg = ctx.createLinearGradient(0, H - 90, 0, H);
+    gg.addColorStop(0, 'rgba(76,201,240,0)'); gg.addColorStop(1, 'rgba(76,201,240,.22)');
+    ctx.fillStyle = gg; ctx.fillRect(0, H - 90, W, 90);
+    ctx.fillStyle = '#4cc9f0'; ctx.fillRect(0, H - 4, W, 4);
+
+    for (const it of items) (it.kind === 'bomb' ? drawBomb : drawFruit)(it);
+    for (const p of parts) {
+      ctx.globalAlpha = Math.max(0, p.life / p.max);
+      ctx.fillStyle = p.color;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    if (game.mode === 'playing' || game.mode === 'over') drawBasket();
+    if (game.mode !== 'menu') drawHud();
+    if (game.mode === 'menu') {
+      drawCenter([
+        { text: 'NEON HARVEST', color: '#4cc9f0', font: 'bold 54px "Segoe UI", sans-serif' },
+        { text: 'Catch the fruit. Dodge the bombs.', color: '#ffffff', font: '24px "Segoe UI", sans-serif' },
+        { text: '← → or mouse to move  •  SPACE to start', color: '#ffd60a', font: '20px "Segoe UI", sans-serif' },
+        { text: 'Golden fruit = 50 pts  •  3 lives', color: 'rgba(255,255,255,.7)', font: '18px "Segoe UI", sans-serif' },
+      ], '#4cc9f0');
+    } else if (game.mode === 'over') {
+      drawCenter([
+        { text: 'GAME OVER', color: '#ff4d6d', font: 'bold 48px "Segoe UI", sans-serif' },
+        { text: 'Score ' + game.score + '   •   Best combo ' + game.bestCombo, color: '#ffffff', font: '26px "Segoe UI", sans-serif' },
+        { text: 'Press SPACE to play again', color: '#ffd60a', font: '20px "Segoe UI", sans-serif' },
+      ], '#ff4d6d');
+    }
+    if (game.flash > 0) {
+      ctx.fillStyle = `rgba(255,59,48,${game.flash * 0.25})`;
+      ctx.fillRect(0, 0, W, H);
+    }
+    ctx.restore();
+  }
+
+  // --- main loop -----------------------------------------------------------
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    update(dt);
+    draw();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  // Exposed for the (recorded) autoplay used to film the demo clip.
+  window.__harvest = {
+    get state() {
+      return { mode: game.mode, score: game.score, lives: game.lives,
+               level: game.level, basketX: basket.x,
+               items: items.map((i) => ({ x: i.x, y: i.y, kind: i.kind })) };
+    },
+    start: startGame,
+  };
+})();
+</script>
+</body>
+</html>
